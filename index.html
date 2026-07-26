@@ -2,10 +2,10 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
 <title>Claude of Duty</title>
 <style>
-  html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:#000;font-family:"Segoe UI",Roboto,Helvetica,Arial,sans-serif;user-select:none;-webkit-user-select:none;cursor:default}
+  html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:#000;font-family:"Segoe UI",Roboto,Helvetica,Arial,sans-serif;user-select:none;-webkit-user-select:none;cursor:default;touch-action:none}
   canvas#game{display:block}
   #hud{position:fixed;inset:0;pointer-events:none;z-index:10}
 
@@ -83,6 +83,22 @@
   #ovControls b{color:#e8e6da;font-family:"Consolas",monospace;background:rgba(255,255,255,.07);padding:1px 7px;border-radius:3px;border:1px solid rgba(255,255,255,.12)}
   #ovHint{font-size:17px;letter-spacing:5px;color:#ffb347;animation:blink 1.4s infinite}
   #ovStats{font-size:14px;letter-spacing:3px;color:#c8b98a;margin-bottom:36px;display:none}
+
+  /* touch controls (phones/tablets) */
+  #touchControls{position:fixed;inset:0;z-index:20;display:none;touch-action:none}
+  body.touch-mode #touchControls{display:block}
+  body.touch-mode #healthBox{bottom:180px}
+  body.touch-mode #ammoBox{bottom:180px}
+  #tcLook{position:absolute;inset:0}
+  #tcJoyBase{position:absolute;left:30px;bottom:30px;width:130px;height:130px;border-radius:50%;background:rgba(230,230,210,.08);border:2px solid rgba(230,230,210,.35)}
+  #tcJoyKnob{position:absolute;left:35px;top:35px;width:60px;height:60px;border-radius:50%;background:rgba(230,230,210,.28);border:1px solid rgba(230,230,210,.5)}
+  .tcBtn{position:absolute;border-radius:50%;background:rgba(230,230,210,.14);border:2px solid rgba(230,230,210,.4);color:#e8e6da;font-size:11px;letter-spacing:1px;font-weight:700;display:flex;align-items:center;justify-content:center;text-shadow:0 1px 2px #000}
+  .tcBtn.active{background:rgba(255,179,71,.4);border-color:#ffb347}
+  #tcFire{right:26px;bottom:26px;width:96px;height:96px;font-size:13px}
+  #tcAds{right:132px;bottom:44px;width:64px;height:64px}
+  #tcJump{right:30px;bottom:132px;width:58px;height:58px}
+  #tcCrouch{right:98px;bottom:150px;width:54px;height:54px}
+  #tcReload{right:160px;bottom:120px;width:54px;height:54px}
 </style>
 </head>
 <body>
@@ -126,6 +142,16 @@
     <b>MOUSE</b> LOOK &nbsp;&nbsp; <b>LMB</b> FIRE &nbsp;&nbsp; <b>RMB</b> AIM DOWN SIGHTS &nbsp;&nbsp; <b>R</b> RELOAD
   </div>
   <div id="ovHint">CLICK TO DEPLOY</div>
+</div>
+
+<div id="touchControls">
+  <div id="tcLook"></div>
+  <div id="tcJoyBase"><div id="tcJoyKnob"></div></div>
+  <div class="tcBtn" id="tcCrouch">CROUCH</div>
+  <div class="tcBtn" id="tcReload">RELD</div>
+  <div class="tcBtn" id="tcJump">JUMP</div>
+  <div class="tcBtn" id="tcAds">ADS</div>
+  <div class="tcBtn" id="tcFire">FIRE</div>
 </div>
 
 <script>
@@ -1790,8 +1816,17 @@ const elAmmoMag=$('ammoMag'), elAmmoRes=$('ammoRes'), elHealthFill=$('healthFill
       elScore=$('scoreVal'), elWave=$('waveVal'), elEnemies=$('enemiesVal'),
       elKillfeed=$('killfeed'), elVignette=$('vignette'), elDmg=$('dmgFlash'), elDmgDir=$('dmgDir'),
       elBanner=$('banner'), elBannerSub=$('bannerSub'), elOverlay=$('overlay'),
-      elOvTitle=$('ovTitle'), elOvHint=$('ovHint'), elOvStats=$('ovStats'),
+      elOvTitle=$('ovTitle'), elOvHint=$('ovHint'), elOvStats=$('ovStats'), elOvControls=$('ovControls'),
       elCrosshair=$('crosshair'), elHitmarker=$('hitmarker'), elReloadHint=$('reloadHint');
+
+/* touch device: coarse pointer + touch support, not just "has a touchscreen"
+   (some desktop trackpads/monitors report touch capability too) */
+const isTouch=matchMedia('(pointer:coarse)').matches && (('ontouchstart' in window)||navigator.maxTouchPoints>0);
+if(isTouch){
+  document.body.classList.add('touch-mode');
+  elOvControls.innerHTML='LEFT STICK MOVE &nbsp;&nbsp; DRAG RIGHT SIDE LOOK<br>ON-SCREEN BUTTONS FIRE / ADS / JUMP / CROUCH / RELOAD';
+  elOvHint.textContent='TAP TO DEPLOY';
+}
 
 /* HUD write cache — score/wave/hostiles update on events only; per-frame
    styles are diffed so unchanged frames touch zero DOM */
@@ -1857,7 +1892,7 @@ function playerDie(){
   elOvTitle.innerHTML='K.I.A.';
   elOvStats.style.display='block';
   elOvStats.textContent=`FINAL SCORE ${score} — ${kills} CONFIRMED KILLS — WAVE ${wave}`;
-  elOvHint.textContent='CLICK TO REDEPLOY';
+  elOvHint.textContent=isTouch?'TAP TO REDEPLOY':'CLICK TO REDEPLOY';
   elOverlay.style.display='flex'; elOverlay.style.opacity=1;
   document.exitPointerLock();
 }
@@ -1952,6 +1987,12 @@ addEventListener('mousemove',e=>{
 elOverlay.addEventListener('click',()=>{
   initAudio();
   if(playerDead) respawn();
+  if(isTouch){
+    paused=false;
+    elOverlay.style.display='none';
+    if(!started){ started=true; startWave(); }
+    return;
+  }
   /* Chrome enforces a cooldown after exitPointerLock — surface the rejection
      instead of looking hung */
   try{
@@ -1959,6 +2000,90 @@ elOverlay.addEventListener('click',()=>{
     if(r && r.catch) r.catch(()=>{ elOvHint.textContent='CLICK AGAIN TO DEPLOY'; });
   }catch(err){ elOvHint.textContent='CLICK AGAIN TO DEPLOY'; }
 });
+
+/* ---- touch controls: virtual joystick (move) + drag-to-look + on-screen buttons ---- */
+if(isTouch){
+  let joyId=null, joyBaseX=0, joyBaseY=0;
+  let lookId=null, lookLastX=0, lookLastY=0;
+  const tcJoyBase=$('tcJoyBase'), tcJoyKnob=$('tcJoyKnob'), tcLook=$('tcLook');
+  const JOY_R=45, JOY_DEAD=0.3;
+
+  tcJoyBase.addEventListener('touchstart',e=>{
+    e.preventDefault();
+    const t=e.changedTouches[0];
+    joyId=t.identifier;
+    const r=tcJoyBase.getBoundingClientRect();
+    joyBaseX=r.left+r.width/2; joyBaseY=r.top+r.height/2;
+  },{passive:false});
+
+  tcLook.addEventListener('touchstart',e=>{
+    e.preventDefault();
+    if(paused) return;
+    const t=e.changedTouches[0];
+    lookId=t.identifier; lookLastX=t.clientX; lookLastY=t.clientY;
+  },{passive:false});
+
+  addEventListener('touchmove',e=>{
+    for(const t of e.changedTouches){
+      if(t.identifier===joyId){
+        let dx=t.clientX-joyBaseX, dy=t.clientY-joyBaseY;
+        const d=Math.hypot(dx,dy);
+        if(d>JOY_R){ dx=dx/d*JOY_R; dy=dy/d*JOY_R; }
+        tcJoyKnob.style.transform=`translate(${dx}px,${dy}px)`;
+        const nx=dx/JOY_R, ny=dy/JOY_R;
+        keys['KeyW']=ny<-JOY_DEAD; keys['KeyS']=ny>JOY_DEAD;
+        keys['KeyA']=nx<-JOY_DEAD; keys['KeyD']=nx>JOY_DEAD;
+      } else if(t.identifier===lookId && !paused){
+        const dx=t.clientX-lookLastX, dy=t.clientY-lookLastY;
+        lookLastX=t.clientX; lookLastY=t.clientY;
+        const sens=0.0045*(camera.fov/75);
+        viewYaw-=dx*sens; viewPitch-=dy*sens;
+        viewPitch=Math.max(-1.45,Math.min(1.45,viewPitch));
+        swayX+=dx*0.0009; swayY+=dy*0.0009;
+      }
+    }
+  },{passive:true});
+
+  function releaseTouch(e){
+    for(const t of e.changedTouches){
+      if(t.identifier===joyId){
+        joyId=null;
+        keys['KeyW']=keys['KeyA']=keys['KeyS']=keys['KeyD']=false;
+        tcJoyKnob.style.transform='translate(0,0)';
+      }
+      if(t.identifier===lookId) lookId=null;
+    }
+  }
+  addEventListener('touchend',releaseTouch);
+  addEventListener('touchcancel',releaseTouch);
+
+  function bindHoldBtn(el,onDown,onUp){
+    el.addEventListener('touchstart',e=>{
+      e.preventDefault(); e.stopPropagation();
+      el.classList.add('active'); onDown();
+    },{passive:false});
+    el.addEventListener('touchend',e=>{
+      e.preventDefault(); e.stopPropagation();
+      el.classList.remove('active'); if(onUp) onUp();
+    },{passive:false});
+    el.addEventListener('touchcancel',()=>{ el.classList.remove('active'); if(onUp) onUp(); });
+  }
+  bindHoldBtn($('tcFire'),
+    ()=>{ if(paused) return; firing=true; if(ammoMag===0&&!reloading) sfxDry(); },
+    ()=>{ firing=false; });
+  bindHoldBtn($('tcAds'),
+    ()=>{ if(paused) return; ads=true; sfxAds(); },
+    ()=>{ if(ads) sfxAds(); ads=false; });
+  bindHoldBtn($('tcJump'), ()=>{ keys['Space']=true; }, ()=>{ keys['Space']=false; });
+  $('tcReload').addEventListener('touchstart',e=>{
+    e.preventDefault(); e.stopPropagation(); tryReload();
+  },{passive:false});
+  $('tcCrouch').addEventListener('touchstart',e=>{
+    e.preventDefault(); e.stopPropagation();
+    keys['KeyC']=!keys['KeyC'];
+    $('tcCrouch').classList.toggle('active',keys['KeyC']);
+  },{passive:false});
+}
 document.addEventListener('pointerlockchange',()=>{
   const locked=document.pointerLockElement===renderer.domElement;
   if(locked){
