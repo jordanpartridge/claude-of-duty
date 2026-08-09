@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
-<title>Claude of Duty</title>
+<title>Claude of Duty: Strike of the Boney Biker Bros</title>
 <style>
   html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:#000;font-family:"Segoe UI",Roboto,Helvetica,Arial,sans-serif;user-select:none;-webkit-user-select:none;cursor:default;touch-action:none}
   canvas#game{display:block}
@@ -76,9 +76,9 @@
   /* overlay */
   #overlay{position:fixed;inset:0;z-index:30;display:flex;flex-direction:column;align-items:center;justify-content:center;background:radial-gradient(ellipse at center,rgba(20,24,16,.82) 0%,rgba(5,6,4,.95) 100%);cursor:pointer;transition:opacity .3s}
   #overlay.dead{background:radial-gradient(ellipse at center,rgba(60,8,4,.85) 0%,rgba(12,2,1,.97) 100%)}
-  #ovTitle{font-size:64px;font-weight:900;letter-spacing:16px;color:#f0eee0;text-shadow:0 0 30px rgba(255,180,70,.4),0 3px 8px #000;margin:0 0 8px}
+  #ovTitle{font-size:56px;font-weight:900;letter-spacing:12px;color:#f0eee0;text-shadow:0 0 30px rgba(255,180,70,.4),0 3px 8px #000;margin:0 0 8px}
   #ovTitle span{color:#ffb347}
-  #ovSub{font-size:14px;letter-spacing:7px;color:#b9b5a0;margin-bottom:44px}
+  #ovSub{font-size:13px;letter-spacing:4px;color:#ffb347;margin-bottom:44px;text-align:center;max-width:90vw;line-height:1.5;text-shadow:0 0 18px rgba(255,180,70,.25)}
   #ovControls{font-size:13px;line-height:2;letter-spacing:2px;color:#9c987f;text-align:center;margin-bottom:44px}
   #ovControls b{color:#e8e6da;font-family:"Consolas",monospace;background:rgba(255,255,255,.07);padding:1px 7px;border-radius:3px;border:1px solid rgba(255,255,255,.12)}
   #ovHint{font-size:17px;letter-spacing:5px;color:#ffb347;animation:blink 1.4s infinite}
@@ -140,7 +140,7 @@
 
 <div id="overlay">
   <h1 id="ovTitle">CLAUDE <span>OF</span> DUTY</h1>
-  <div id="ovSub">OPERATION SCRATCHPAD STORM</div>
+  <div id="ovSub">STRIKE OF THE BONEY BIKER BROS</div>
   <div id="ovStats"></div>
   <div id="ovControls">
     <b>W A S D</b> MOVE &nbsp;&nbsp; <b>SHIFT</b> SPRINT &nbsp;&nbsp; <b>CTRL</b> CROUCH &nbsp;&nbsp; <b>SPACE</b> JUMP / MANTLE<br>
@@ -1750,10 +1750,18 @@ const spawnPoints=[
   new THREE.Vector3(-30,0,-40), new THREE.Vector3(36,0,32), new THREE.Vector3(-44,0,16),
 ];
 const _spV=new THREE.Vector3();
+let bikersThisWave=0;
 function spawnEnemy(){
   const eye=yawObject.position;
-  // skeleton motorcycle riders: wave 2+, chance scales with wave (cap ~45%)
-  const wantBiker=wave>=2 && Math.random()<Math.min(0.45,0.12+wave*0.04);
+  // skeleton motorcycle riders: wave 2+ — guarantee ≥1 per wave, ~40–55% of spawns
+  let wantBiker=false;
+  if(wave>=2){
+    const chance=Math.min(0.55,0.38+wave*0.025);
+    // force first biker of the wave, or if this is the last slot and none yet
+    wantBiker=bikersThisWave===0 || toSpawn<=1 && bikersThisWave===0 || Math.random()<chance;
+    // first spawn of wave always biker so you see them immediately after wave 1
+    if(bikersThisWave===0) wantBiker=true;
+  }
   for(let i=0;i<12;i++){
     const sp=spawnPoints[Math.random()*spawnPoints.length|0].clone();
     sp.x+=(Math.random()-0.5)*4; sp.z+=(Math.random()-0.5)*4;
@@ -1763,10 +1771,12 @@ function spawnEnemy(){
     _spV.set(sp.x,1.6,sp.z);
     if(clearLOS(_spV,eye)) continue;
     enemies.push(wantBiker?new SkeletonBiker(sp):new Enemy(sp));
+    if(wantBiker) bikersThisWave++;
     return;
   }
   const sp=spawnPoints[Math.random()*spawnPoints.length|0].clone();
   enemies.push(wantBiker?new SkeletonBiker(sp):new Enemy(sp));
+  if(wantBiker) bikersThisWave++;
 }
 
 /* ============================================================
@@ -2339,7 +2349,7 @@ function playerDie(){
 /* death is death: full run reset — score, wave, enemies, ammo, feed */
 function respawn(){
   playerDead=false;
-  health=100; score=0; kills=0; wave=0; toSpawn=0; spawnTimer=0; intermission=-1;
+  health=100; score=0; kills=0; wave=0; toSpawn=0; spawnTimer=0; intermission=-1; bikersThisWave=0;
   for(const e of enemies) e.dispose();
   enemies.length=0;
   for(const pk of pickups) scene.remove(pk.mesh);
@@ -2362,9 +2372,10 @@ function startWave(){
   wave++;
   toSpawn=3+wave*2;
   spawnTimer=0.5;
+  bikersThisWave=0;
   const sub=wave>=2
-    ? (toSpawn)+' HOSTILES INBOUND — SKELETON RIDERS REPORTED'
-    : (toSpawn)+' HOSTILES INBOUND';
+    ? (toSpawn)+' HOSTILES — BONEY BIKER BROS INBOUND'
+    : (toSpawn)+' HOSTILES INBOUND (clear for bikers)';
   showBanner('WAVE '+wave, sub);
   updateScoreHud();
 }
