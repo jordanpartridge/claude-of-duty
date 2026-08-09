@@ -1750,10 +1750,18 @@ const spawnPoints=[
   new THREE.Vector3(-30,0,-40), new THREE.Vector3(36,0,32), new THREE.Vector3(-44,0,16),
 ];
 const _spV=new THREE.Vector3();
+let bikersThisWave=0;
 function spawnEnemy(){
   const eye=yawObject.position;
-  // skeleton motorcycle riders: wave 2+, chance scales with wave (cap ~45%)
-  const wantBiker=wave>=2 && Math.random()<Math.min(0.45,0.12+wave*0.04);
+  // skeleton motorcycle riders: wave 2+ — guarantee ≥1 per wave, ~40–55% of spawns
+  let wantBiker=false;
+  if(wave>=2){
+    const chance=Math.min(0.55,0.38+wave*0.025);
+    // force first biker of the wave, or if this is the last slot and none yet
+    wantBiker=bikersThisWave===0 || toSpawn<=1 && bikersThisWave===0 || Math.random()<chance;
+    // first spawn of wave always biker so you see them immediately after wave 1
+    if(bikersThisWave===0) wantBiker=true;
+  }
   for(let i=0;i<12;i++){
     const sp=spawnPoints[Math.random()*spawnPoints.length|0].clone();
     sp.x+=(Math.random()-0.5)*4; sp.z+=(Math.random()-0.5)*4;
@@ -1763,10 +1771,12 @@ function spawnEnemy(){
     _spV.set(sp.x,1.6,sp.z);
     if(clearLOS(_spV,eye)) continue;
     enemies.push(wantBiker?new SkeletonBiker(sp):new Enemy(sp));
+    if(wantBiker) bikersThisWave++;
     return;
   }
   const sp=spawnPoints[Math.random()*spawnPoints.length|0].clone();
   enemies.push(wantBiker?new SkeletonBiker(sp):new Enemy(sp));
+  if(wantBiker) bikersThisWave++;
 }
 
 /* ============================================================
@@ -2339,7 +2349,7 @@ function playerDie(){
 /* death is death: full run reset — score, wave, enemies, ammo, feed */
 function respawn(){
   playerDead=false;
-  health=100; score=0; kills=0; wave=0; toSpawn=0; spawnTimer=0; intermission=-1;
+  health=100; score=0; kills=0; wave=0; toSpawn=0; spawnTimer=0; intermission=-1; bikersThisWave=0;
   for(const e of enemies) e.dispose();
   enemies.length=0;
   for(const pk of pickups) scene.remove(pk.mesh);
@@ -2362,9 +2372,10 @@ function startWave(){
   wave++;
   toSpawn=3+wave*2;
   spawnTimer=0.5;
+  bikersThisWave=0;
   const sub=wave>=2
-    ? (toSpawn)+' HOSTILES INBOUND — SKELETON RIDERS REPORTED'
-    : (toSpawn)+' HOSTILES INBOUND';
+    ? (toSpawn)+' HOSTILES — BONEY BIKER BROS INBOUND'
+    : (toSpawn)+' HOSTILES INBOUND (clear for bikers)';
   showBanner('WAVE '+wave, sub);
   updateScoreHud();
 }
