@@ -84,6 +84,9 @@
   #ovHint{font-size:17px;letter-spacing:5px;color:#ffb347;animation:blink 1.4s infinite}
   #ovStats{font-size:14px;letter-spacing:3px;color:#c8b98a;margin-bottom:36px;display:none}
 
+  /* bike mount/dismount + speed hint */
+  #bikeHint{position:fixed;left:0;right:0;bottom:90px;text-align:center;font-size:13px;letter-spacing:3px;color:#ffb347;text-shadow:0 1px 3px #000;z-index:13}
+
   /* touch controls (phones/tablets) */
   #touchControls{position:fixed;inset:0;z-index:20;display:none;touch-action:none}
   body.touch-mode #touchControls{display:block}
@@ -99,6 +102,7 @@
   #tcJump{right:30px;bottom:132px;width:58px;height:58px}
   #tcCrouch{right:98px;bottom:150px;width:54px;height:54px}
   #tcReload{right:160px;bottom:120px;width:54px;height:54px}
+  #tcMount{left:30px;bottom:190px;width:60px;height:60px;font-size:10px}
 </style>
 </head>
 <body>
@@ -131,6 +135,7 @@
   </div>
   <div id="banner"></div>
   <div id="bannerSub"></div>
+  <div id="bikeHint"></div>
 </div>
 
 <div id="overlay">
@@ -139,7 +144,8 @@
   <div id="ovStats"></div>
   <div id="ovControls">
     <b>W A S D</b> MOVE &nbsp;&nbsp; <b>SHIFT</b> SPRINT &nbsp;&nbsp; <b>CTRL</b> CROUCH &nbsp;&nbsp; <b>SPACE</b> JUMP / MANTLE<br>
-    <b>MOUSE</b> LOOK &nbsp;&nbsp; <b>LMB</b> FIRE &nbsp;&nbsp; <b>RMB</b> AIM DOWN SIGHTS &nbsp;&nbsp; <b>R</b> RELOAD
+    <b>MOUSE</b> LOOK &nbsp;&nbsp; <b>LMB</b> FIRE &nbsp;&nbsp; <b>RMB</b> AIM DOWN SIGHTS &nbsp;&nbsp; <b>R</b> RELOAD<br>
+    <b>F</b> MOUNT / DISMOUNT BIKE
   </div>
   <div id="ovHint">CLICK TO DEPLOY</div>
 </div>
@@ -148,6 +154,7 @@
   <div id="tcLook"></div>
   <div id="tcJoyBase"><div id="tcJoyKnob"></div></div>
   <div class="tcBtn" id="tcCrouch">CROUCH</div>
+  <div class="tcBtn" id="tcMount">BIKE</div>
   <div class="tcBtn" id="tcReload">RELD</div>
   <div class="tcBtn" id="tcJump">JUMP</div>
   <div class="tcBtn" id="tcAds">ADS</div>
@@ -1725,8 +1732,9 @@ function separateEnemies(){
       const dx=b.group.position.x-a.group.position.x;
       const dz=b.group.position.z-a.group.position.z;
       const d2=dx*dx+dz*dz;
-      if(d2<0.81 && d2>1e-6){
-        const d=Math.sqrt(d2), push=(0.9-d)*0.5;
+      const minD=(a.isBiker||b.isBiker)?1.6:0.9;
+      if(d2<minD*minD && d2>1e-6){
+        const d=Math.sqrt(d2), push=(minD-d)*0.5;
         a.group.position.x-=dx/d*push; a.group.position.z-=dz/d*push;
         b.group.position.x+=dx/d*push; b.group.position.z+=dz/d*push;
       }
@@ -1744,6 +1752,8 @@ const spawnPoints=[
 const _spV=new THREE.Vector3();
 function spawnEnemy(){
   const eye=yawObject.position;
+  // skeleton motorcycle riders: wave 2+, chance scales with wave (cap ~45%)
+  const wantBiker=wave>=2 && Math.random()<Math.min(0.45,0.12+wave*0.04);
   for(let i=0;i<12;i++){
     const sp=spawnPoints[Math.random()*spawnPoints.length|0].clone();
     sp.x+=(Math.random()-0.5)*4; sp.z+=(Math.random()-0.5)*4;
@@ -1752,11 +1762,437 @@ function spawnEnemy(){
     if(sp.distanceTo(eye)<18) continue;
     _spV.set(sp.x,1.6,sp.z);
     if(clearLOS(_spV,eye)) continue;
-    enemies.push(new Enemy(sp));
+    enemies.push(wantBiker?new SkeletonBiker(sp):new Enemy(sp));
     return;
   }
   const sp=spawnPoints[Math.random()*spawnPoints.length|0].clone();
-  enemies.push(new Enemy(sp));
+  enemies.push(wantBiker?new SkeletonBiker(sp):new Enemy(sp));
+}
+
+/* ============================================================
+   DIRT BIKE — mountable vehicle, own physics + jump ramps
+============================================================ */
+const ramps=[];
+/* a ramp is a sloped strip (start->end centerline); ground height ramps
+   linearly from h0 to h1 along it. Kept separate from the flat obstacle
+   grid so a bike can be launched airborne off the high end. */
+function rampHeightAt(x,z){
+  let best=null;
+  for(const r of ramps){
+    const dx=r.x2-r.x1, dz=r.z2-r.z1;
+    const len2=dx*dx+dz*dz;
+    let t=((x-r.x1)*dx+(z-r.z1)*dz)/len2;
+    if(t<0||t>1) continue;
+    const px=r.x1+dx*t, pz=r.z1+dz*t;
+    const perp=Math.hypot(x-px,z-pz);
+    if(perp>r.width/2) continue;
+    const h=r.h0+(r.h1-r.h0)*t;
+    if(best===null||h>best) best=h;
+  }
+  return best;
+}
+function addRamp(x1,z1,x2,z2,width,h0,h1){
+  if(pointBlocked(x1,z1,width*0.6)||pointBlocked(x2,z2,width*0.6)){
+    console.warn('ramp site blocked, skipping', x1,z1,x2,z2);
+    return;
+  }
+  ramps.push({x1,z1,x2,z2,width,h0,h1});
+  const len=Math.hypot(x2-x1,z2-z1);
+  const m=new THREE.Mesh(new THREE.BoxGeometry(width,0.25,len+0.4),matConcrete2);
+  const midX=(x1+x2)/2, midZ=(z1+z2)/2, midH=(h0+h1)/2;
+  m.position.set(midX,midH,midZ);
+  m.rotation.z=-Math.atan2(h1-h0,len);
+  m.rotation.y=Math.atan2(x2-x1,z2-z1);
+  m.castShadow=true; m.receiveShadow=true;
+  scene.add(m);
+  blob(midX,midZ,Math.max(width,len)*0.5);
+}
+addRamp(5,17,5,6,3.2,0,2.6);
+
+const matBikeFrame=new THREE.MeshStandardMaterial({color:0xb33a2e,roughness:0.45,metalness:0.55});
+const matBikeTire=new THREE.MeshStandardMaterial({color:0x18171a,roughness:0.9,metalness:0.05});
+const matBikeHub=new THREE.MeshStandardMaterial({color:0xcfcfcf,roughness:0.35,metalness:0.85});
+function buildBikeWheel(){
+  const g=new THREE.Group();
+  const tire=new THREE.Mesh(new THREE.TorusGeometry(0.33,0.09,8,16),matBikeTire);
+  tire.rotation.y=Math.PI/2; tire.castShadow=true; g.add(tire);
+  const hub=new THREE.Mesh(new THREE.CylinderGeometry(0.09,0.09,0.1,10),matBikeHub);
+  hub.rotation.z=Math.PI/2; g.add(hub);
+  for(let i=0;i<5;i++){
+    const spoke=new THREE.Mesh(new THREE.BoxGeometry(0.02,0.6,0.02),matBikeHub);
+    spoke.rotation.x=i*(Math.PI*2/5);
+    g.add(spoke);
+  }
+  return g;
+}
+const bikeGroup=new THREE.Group();
+const WHEELBASE=1.25, WHEEL_R=0.33;
+const bikeRearWheel=buildBikeWheel(); bikeRearWheel.position.set(0,WHEEL_R,WHEELBASE/2);
+const bikeFrontWheel=buildBikeWheel(); bikeFrontWheel.position.set(0,WHEEL_R,-WHEELBASE/2);
+bikeGroup.add(bikeRearWheel,bikeFrontWheel);
+const frameLow=new THREE.Mesh(new THREE.BoxGeometry(0.09,0.09,WHEELBASE+0.15),matBikeFrame);
+frameLow.position.set(0,WHEEL_R*0.9,0); frameLow.castShadow=true; bikeGroup.add(frameLow);
+const seatPost=new THREE.Mesh(new THREE.BoxGeometry(0.08,0.55,0.08),matBikeFrame);
+seatPost.position.set(0,WHEEL_R+0.28,WHEELBASE*0.32);
+seatPost.rotation.x=-0.25; seatPost.castShadow=true; bikeGroup.add(seatPost);
+const seat=new THREE.Mesh(new THREE.BoxGeometry(0.26,0.08,0.42),matBikeFrame);
+seat.position.set(0,WHEEL_R+0.62,WHEELBASE*0.22); seat.castShadow=true; bikeGroup.add(seat);
+const forkPost=new THREE.Mesh(new THREE.BoxGeometry(0.07,0.7,0.07),matBikeHub);
+forkPost.position.set(0,WHEEL_R+0.32,-WHEELBASE/2);
+forkPost.rotation.x=0.35; forkPost.castShadow=true; bikeGroup.add(forkPost);
+const handlebar=new THREE.Mesh(new THREE.BoxGeometry(0.62,0.05,0.05),matBikeHub);
+handlebar.position.set(0,WHEEL_R+0.66,-WHEELBASE/2-0.08); handlebar.castShadow=true; bikeGroup.add(handlebar);
+const bikeSpawn={x:5,z:22};
+bikeGroup.position.set(bikeSpawn.x,groundHeightAt(bikeSpawn.x,bikeSpawn.z,0),bikeSpawn.z);
+scene.add(bikeGroup);
+
+/* ============================================================
+   SKELETON MOTORCYCLE ENEMIES — undead riders (ram + shoot)
+   Same interface as Enemy so spawn/update/hitscan/killfeed just work.
+============================================================ */
+const skBoneMat=new THREE.MeshStandardMaterial({color:0xd9c9a4,roughness:0.88,metalness:0.05});
+const skBoneDark=new THREE.MeshStandardMaterial({color:0x9a8a68,roughness:0.9});
+const skRustMat=new THREE.MeshStandardMaterial({color:0x3a2e22,roughness:0.65,metalness:0.55});
+const skTireMat=new THREE.MeshStandardMaterial({color:0x141314,roughness:0.92,metalness:0.05});
+const skChromeMat=new THREE.MeshStandardMaterial({color:0x8a8680,roughness:0.35,metalness:0.85});
+const skEyeMat=new THREE.MeshStandardMaterial({color:0xff2200,emissive:0xff3300,emissiveIntensity:1.2,roughness:0.4});
+const SKG={
+  rib:new THREE.BoxGeometry(0.42,0.08,0.22),
+  spine:new THREE.BoxGeometry(0.08,0.55,0.08),
+  bone:new THREE.BoxGeometry(0.09,0.45,0.09),
+  skull:new THREE.BoxGeometry(0.22,0.24,0.24),
+  jaw:new THREE.BoxGeometry(0.16,0.06,0.12),
+  gun:new THREE.BoxGeometry(0.06,0.08,0.55),
+  frame:new THREE.BoxGeometry(0.1,0.09,1.27),
+  seatPost:new THREE.BoxGeometry(0.08,0.5,0.08),
+  seat:new THREE.BoxGeometry(0.24,0.07,0.38),
+  fork:new THREE.BoxGeometry(0.06,0.62,0.06),
+  bars:new THREE.BoxGeometry(0.55,0.04,0.04),
+  tank:new THREE.BoxGeometry(0.28,0.18,0.36),
+  pipe:new THREE.BoxGeometry(0.05,0.05,0.55),
+  eye:new THREE.BoxGeometry(0.05,0.04,0.04),
+  spoke:new THREE.BoxGeometry(0.018,0.52,0.018),
+  tire:new THREE.TorusGeometry(0.30,0.085,7,14),
+  hub:new THREE.CylinderGeometry(0.08,0.08,0.09,8),
+};
+function buildSkelWheel(){
+  const g=new THREE.Group();
+  const tire=new THREE.Mesh(SKG.tire,skTireMat);
+  tire.rotation.y=Math.PI/2; tire.castShadow=true; g.add(tire);
+  const hub=new THREE.Mesh(SKG.hub,skChromeMat);
+  hub.rotation.z=Math.PI/2; g.add(hub);
+  for(let i=0;i<4;i++){
+    const spoke=new THREE.Mesh(SKG.spoke,skChromeMat);
+    spoke.rotation.x=i*(Math.PI/2); g.add(spoke);
+  }
+  return g;
+}
+function sfxSkelEngine(pos){
+  if(!AC) return;
+  const out=makePanner(pos);
+  noiseBurst({dur:0.08,type:'bandpass',freq:90+Math.random()*40,q:0.8,gain:0.18,out});
+  tone({dur:0.07,type:'sawtooth',f0:55+Math.random()*12,f1:40,gain:0.08,out});
+}
+function sfxSkelRam(pos){
+  if(!AC) return;
+  const out=makePanner(pos);
+  noiseBurst({dur:0.12,type:'lowpass',freq:280,gain:0.55,out});
+  tone({dur:0.14,type:'triangle',f0:90,f1:30,gain:0.45,out});
+  noiseBurst({dur:0.08,type:'highpass',freq:1800,gain:0.2,out});
+}
+
+class SkeletonBiker{
+  constructor(pos){
+    this.isBiker=true;
+    this.group=new THREE.Group();
+    this.flinchMat=new THREE.MeshStandardMaterial({color:0xd9c9a4,roughness:0.88,emissive:0x000000});
+    const part=(geo,mat,x,y,z,parent=this.group,name='')=>{
+      const m=new THREE.Mesh(geo,mat);
+      m.position.set(x,y,z); m.castShadow=true; m.name=name;
+      parent.add(m); return m;
+    };
+
+    const WR=0.30, WB=1.15;
+    this.wheelR=buildSkelWheel(); this.wheelR.position.set(0,WR, WB/2);
+    this.wheelF=buildSkelWheel(); this.wheelF.position.set(0,WR,-WB/2);
+    this.group.add(this.wheelR,this.wheelF);
+    part(SKG.frame,skRustMat,0,WR*0.95,0);
+    const seatPost=part(SKG.seatPost,skRustMat,0,WR+0.28,WB*0.28);
+    seatPost.rotation.x=-0.22;
+    part(SKG.seat,skRustMat,0,WR+0.58,WB*0.18);
+    const fork=part(SKG.fork,skChromeMat,0,WR+0.3,-WB/2);
+    fork.rotation.x=0.32;
+    part(SKG.bars,skChromeMat,0,WR+0.62,-WB/2-0.06);
+    part(SKG.tank,skBoneDark,0,WR+0.48,0.02);
+    part(SKG.pipe,skChromeMat,0.16,WR*0.7,0.2);
+    part(SKG.pipe,skChromeMat,-0.16,WR*0.7,0.2);
+
+    this.rider=new THREE.Group();
+    this.rider.position.set(0,WR+0.55,WB*0.12);
+    this.group.add(this.rider);
+    this.hipL=new THREE.Object3D(); this.hipL.position.set(-0.12,0.05,0); this.rider.add(this.hipL);
+    this.hipR=new THREE.Object3D(); this.hipR.position.set( 0.12,0.05,0); this.rider.add(this.hipR);
+    part(SKG.bone,this.flinchMat,0,-0.22,0.05,this.hipL); this.hipL.rotation.x=1.05;
+    part(SKG.bone,this.flinchMat,0,-0.22,0.05,this.hipR); this.hipR.rotation.x=1.05;
+    part(SKG.spine,this.flinchMat,0,0.38,-0.04,this.rider);
+    part(SKG.rib,skBoneDark,0,0.55,-0.02,this.rider);
+    part(SKG.rib,skBoneDark,0,0.42,-0.02,this.rider);
+    part(SKG.rib,skBoneDark,0,0.30,-0.02,this.rider);
+    part(SKG.skull,this.flinchMat,0,0.78,-0.02,this.rider,'head');
+    part(SKG.jaw,skBoneDark,0,0.64,0.06,this.rider,'head');
+    part(SKG.eye,skEyeMat,-0.06,0.82,0.10,this.rider,'head');
+    part(SKG.eye,skEyeMat, 0.06,0.82,0.10,this.rider,'head');
+    this.shL=new THREE.Object3D(); this.shL.position.set(-0.22,0.62,0); this.rider.add(this.shL);
+    this.shR=new THREE.Object3D(); this.shR.position.set( 0.22,0.62,0); this.rider.add(this.shR);
+    part(SKG.bone,this.flinchMat,0,-0.2,-0.05,this.shL); this.shL.rotation.x=-0.9;
+    part(SKG.bone,this.flinchMat,0,-0.2,-0.05,this.shR); this.shR.rotation.x=-0.9;
+    this.gun=part(SKG.gun,skChromeMat,0.18,0.48,-0.35,this.rider);
+    this.muzzle=new THREE.Object3D(); this.muzzle.position.set(0,0,0.32); this.gun.add(this.muzzle);
+    this.flash=new THREE.Group();
+    const f1=new THREE.Mesh(EG.flash,eFlashMat);
+    const f2=new THREE.Mesh(EG.flash,eFlashMat); f2.rotation.y=Math.PI/2;
+    f1.raycast=()=>{}; f2.raycast=()=>{};
+    this.flash.add(f1,f2); this.flash.visible=false; this.muzzle.add(this.flash);
+
+    this.group.traverse(o=>{ o.userData.enemy=this; });
+    this.group.position.copy(pos);
+    this.group.position.y=0;
+    scene.add(this.group);
+
+    this.name='Skel-Rider-'+(enemyCounter++);
+    this.health=140;
+    this.dead=false; this.deathT=0; this.thudDone=false;
+    this.fallSign=Math.random()<0.5?1:-1;
+    this.state='charge';
+    this.speed=9.5+Math.random()*2.5+Math.min(3,wave*0.25);
+    this.burstMax=3+Math.min(3,Math.floor(wave*0.35));
+    this.dmgLo=7+Math.min(8,wave*0.7);
+    this.acc=Math.min(0.82,0.38+wave*0.03);
+    this.flinch=0; this.flashT=0;
+    this.fireTimer=0.4+Math.random()*0.8; this.burst=0;
+    this.noLosT=0;
+    this.losT=Math.random()*0.15; this.losCache=false;
+    this.circleDir=Math.random()<0.5?-1:1;
+    this.circleT=2+Math.random()*3;
+    this.ramT=0;
+    this.recentFire=0;
+    this.wheelSpin=0;
+    this.engineT=0.3+Math.random()*0.5;
+    this.prevPos=this.group.position.clone();
+    this.lean=0;
+    this.stuck=0;
+    this.detour=null;
+  }
+  setState(s){
+    if(s==='charge' && this.state!=='charge') sfxShout(this.group.position);
+    this.state=s;
+  }
+  headPos(out){
+    return out.set(this.group.position.x, this.group.position.y+1.45, this.group.position.z);
+  }
+  damage(amount,isHead,hitPoint){
+    if(this.dead) return;
+    this.health-=amount;
+    this.flinch=0.18;
+    alertNearby(this.group.position,26);
+    spawnBlood(hitPoint,12);
+    if(this.health<=0) this.die(isHead);
+    else { showHitmarker(false); sfxHit(false); }
+  }
+  die(isHead){
+    this.dead=true; this.deathT=0;
+    this.flash.visible=false;
+    showHitmarker(true);
+    sfxHit(true);
+    alertNearby(this.group.position,26);
+    score+=isHead?200:150;
+    kills++;
+    addKillFeed(this.name,isHead);
+    if(Math.random()<0.55) dropAmmo(this.group.position);
+    _dustV.set(this.group.position.x,0.4,this.group.position.z);
+    spawnSparks(_dustV,_up,14,4.5);
+    spawnDust(_dustV,10);
+    updateScoreHud();
+  }
+  fireRound(dist,eye){
+    this.muzzle.getWorldPosition(_fFrom);
+    let acc=this.acc;
+    if(playerMoveSpeed>1) acc-=0.08;
+    if(!onGroundFlag) acc-=0.06;
+    const spread=Math.max(0.15,1-acc)*dist*0.07;
+    _fAim.copy(eye);
+    _fAim.x+=(Math.random()-0.5)*spread;
+    _fAim.y+=(Math.random()-0.5)*spread*0.8;
+    _fAim.z+=(Math.random()-0.5)*spread;
+    _fDir.copy(_fAim).sub(_fFrom).normalize();
+    losRay.set(_fFrom,_fDir);
+    losRay.far=dist+8;
+    const wh=losRay.intersectObjects(colliderMeshes,false)[0];
+    const wallD=wh?wh.distance:dist+8;
+    let hitD=Infinity;
+    for(let k=0;k<3;k++){
+      _fCap.set(eye.x,eye.y-k*0.6,eye.z).sub(_fFrom);
+      const t=_fCap.dot(_fDir);
+      if(t>0 && t<wallD){
+        const d2=_fCap.lengthSq()-t*t;
+        if(d2<0.1225) hitD=Math.min(hitD,t);
+      }
+    }
+    const end = hitD<Infinity ? _trA.copy(_fFrom).addScaledVector(_fDir,hitD)
+              : (wh ? _trA.copy(wh.point) : _trA.copy(_fFrom).addScaledVector(_fDir,60));
+    spawnTracer(_fFrom,end);
+    sfxEnemyShot(this.group.position);
+    this.recentFire=2;
+    this.flash.visible=true; this.flashT=0.05;
+    this.flash.rotation.z=Math.random()*Math.PI*2;
+    if(hitD<Infinity) damagePlayer(this.dmgLo+Math.random()*7, this.group.position);
+    else if(wh && wh.distance<dist+2){
+      if(Math.random()<0.5) spawnSparks(wh.point,_up,4,2.2);
+    }
+  }
+  pickDetour(p){
+    for(let i=0;i<8;i++){
+      const c=randomOpenPointNear(p,12);
+      _cv.set(p.x,1.0,p.z); _cv2.set(c.x,1.0,c.z);
+      if(clearLOS(_cv,_cv2)){ this.detour=c; return; }
+    }
+    this.detour=randomOpenPointNear(p,12);
+  }
+  update(dt,eye){
+    if(this.dead){
+      this.deathT+=dt;
+      const k=Math.min(1,this.deathT/0.55), e=k*k;
+      this.group.rotation.z=this.fallSign*(-Math.PI/2)*e;
+      this.group.rotation.x=0.35*e;
+      this.rider.rotation.x=0.9*e;
+      this.rider.position.y=0.55-0.35*e;
+      this.group.position.y=-0.05*e;
+      if(k>=1 && !this.thudDone){
+        this.thudDone=true;
+        sfxThud(this.group.position);
+        sfxSkelRam(this.group.position);
+        _dustV.set(this.group.position.x,0.3,this.group.position.z);
+        spawnDust(_dustV,16);
+        spawnSparks(_dustV,_up,8,3);
+      }
+      if(this.deathT>4.5) this.group.position.y=-0.05-(this.deathT-4.5)*0.5;
+      return;
+    }
+
+    this.flinch=Math.max(0,this.flinch-dt);
+    this.flinchMat.emissive.setRGB(this.flinch>0?0.55:0, this.flinch>0?0.08:0, 0);
+    if(this.flashT>0){ this.flashT-=dt; if(this.flashT<=0) this.flash.visible=false; }
+    this.recentFire=Math.max(0,this.recentFire-dt);
+    this.ramT=Math.max(0,this.ramT-dt);
+
+    const p=this.group.position;
+    const dx=eye.x-p.x, dz=eye.z-p.z;
+    const dist=Math.hypot(dx,dz);
+    this.losT-=dt;
+    if(this.losT<=0){
+      this.losT=0.12+Math.random()*0.06;
+      this.losCache = dist<55 && clearLOS(this.headPos(_hV),eye);
+    }
+    const losOK=this.losCache;
+    const yawToPlayer=Math.atan2(dx,dz);
+    let moving=false;
+    let spd=this.speed;
+
+    if(this.state==='charge'){
+      const goal=this.detour||eye;
+      const gdx=goal.x-p.x, gdz=goal.z-p.z, gd=Math.hypot(gdx,gdz);
+      if(this.detour && gd<2) this.detour=null;
+      const yaw=Math.atan2(gdx,gdz);
+      this.group.rotation.y=angleLerp(this.group.rotation.y,yaw,dt*6);
+      if(gd>0.4){ p.x+=Math.sin(this.group.rotation.y)*spd*dt; p.z+=Math.cos(this.group.rotation.y)*spd*dt; moving=true; }
+      if(dist<16 && losOK) this.setState(Math.random()<0.55?'circle':'shoot');
+      if(dist<2.4 && this.ramT<=0){
+        this.ramT=1.6;
+        sfxSkelRam(p);
+        damagePlayer(14+Math.min(10,wave), p);
+        shake=Math.min(1.4,shake+0.55);
+        _dustV.set(p.x,0.3,p.z); spawnDust(_dustV,10);
+        p.x-=Math.sin(this.group.rotation.y)*1.2;
+        p.z-=Math.cos(this.group.rotation.y)*1.2;
+        this.setState('circle');
+      }
+    }
+    else if(this.state==='circle'){
+      this.circleT-=dt;
+      const ideal=11;
+      const nx=dx/Math.max(0.01,dist), nz=dz/Math.max(0.01,dist);
+      const tx=-nz*this.circleDir, tz=nx*this.circleDir;
+      const radial=(dist-ideal)*0.35;
+      const vx=tx*spd*0.85 - nx*radial*spd*0.15;
+      const vz=tz*spd*0.85 - nz*radial*spd*0.15;
+      const vlen=Math.hypot(vx,vz)||1;
+      p.x+=vx/vlen*spd*0.9*dt; p.z+=vz/vlen*spd*0.9*dt;
+      moving=true;
+      this.group.rotation.y=angleLerp(this.group.rotation.y,Math.atan2(vx,vz),dt*5);
+      this.lean=angleLerp(this.lean, this.circleDir*-0.28, dt*4);
+      if(losOK){
+        this.fireTimer-=dt;
+        if(this.fireTimer<=0){
+          if(this.burst>0){ this.fireRound(dist,eye); this.burst--; this.fireTimer=0.14; }
+          else { this.burst=this.burstMax+(Math.random()*2|0); this.fireTimer=0.7+Math.random()*0.9; }
+        }
+      }
+      if(this.circleT<=0 || dist>22 || !losOK){
+        this.circleT=2+Math.random()*3;
+        this.circleDir*=Math.random()<0.3?-1:1;
+        this.setState(dist>18||!losOK?'charge':'shoot');
+      }
+      if(dist<2.2 && this.ramT<=0){
+        this.ramT=1.6; sfxSkelRam(p);
+        damagePlayer(12+Math.min(8,wave), p);
+        shake=Math.min(1.3,shake+0.45);
+      }
+    }
+    else if(this.state==='shoot'){
+      this.group.rotation.y=angleLerp(this.group.rotation.y,yawToPlayer,dt*8);
+      this.lean=angleLerp(this.lean,0,dt*5);
+      this.noLosT = losOK ? 0 : this.noLosT+dt;
+      if(dist>5){
+        p.x+=(-dz/dist)*this.circleDir*2.2*dt;
+        p.z+=( dx/dist)*this.circleDir*2.2*dt;
+        moving=true;
+        spd=2.2;
+      }
+      if(dist>28 || this.noLosT>1.2){ this.setState('charge'); this.noLosT=0; }
+      else if(losOK){
+        this.fireTimer-=dt;
+        if(this.fireTimer<=0){
+          if(this.burst>0){ this.fireRound(dist,eye); this.burst--; this.fireTimer=0.12; }
+          else { this.burst=this.burstMax+(Math.random()*2|0); this.fireTimer=Math.max(0.4,0.75+Math.random()*0.8-wave*0.03); }
+        }
+      }
+      if(dist<10 && Math.random()<dt*0.6) this.setState('circle');
+    }
+
+    if(moving){
+      resolveCollision(p,0.7,0);
+      const moved=Math.hypot(p.x-this.prevPos.x,p.z-this.prevPos.z);
+      if(moved<spd*dt*0.2){
+        this.stuck+=dt;
+        if(this.stuck>0.55){ this.pickDetour(p); this.stuck=0; this.setState('charge'); }
+      } else this.stuck=0;
+      this.wheelSpin+=moved*3.2;
+      this.wheelF.rotation.x=this.wheelSpin;
+      this.wheelR.rotation.x=this.wheelSpin;
+      this.engineT-=dt;
+      if(this.engineT<=0 && dist<32){
+        sfxSkelEngine(p);
+        this.engineT=0.22+Math.random()*0.18;
+      }
+    }
+    this.group.rotation.z=this.lean + (this.flinch>0?-this.flinch*0.5:0);
+    this.rider.position.y=0.55+Math.sin(this.wheelSpin*0.7)*0.02;
+    this.prevPos.copy(p);
+  }
+  dispose(){
+    scene.remove(this.group);
+    this.flinchMat.dispose();
+  }
 }
 
 /* ---- ammo pickups dropped by kills (no more wave-only softlock) ---- */
@@ -1811,20 +2247,24 @@ let flashT=0;
 const playerVel=new THREE.Vector3();
 let onGroundFlag=true, playerMoveSpeed=0;
 
+let onBike=false, nearBike=false;
+let bikeYaw=0, bikeSpeed=0, bikeLean=0, bikeVelY=0, bikeOnGround=true;
+const BIKE_MAX_SPEED=15, BIKE_REVERSE_SPEED=-5.5;
+
 const $=id=>document.getElementById(id);
 const elAmmoMag=$('ammoMag'), elAmmoRes=$('ammoRes'), elHealthFill=$('healthFill'), elHealthNum=$('healthNum'),
       elScore=$('scoreVal'), elWave=$('waveVal'), elEnemies=$('enemiesVal'),
       elKillfeed=$('killfeed'), elVignette=$('vignette'), elDmg=$('dmgFlash'), elDmgDir=$('dmgDir'),
       elBanner=$('banner'), elBannerSub=$('bannerSub'), elOverlay=$('overlay'),
       elOvTitle=$('ovTitle'), elOvHint=$('ovHint'), elOvStats=$('ovStats'), elOvControls=$('ovControls'),
-      elCrosshair=$('crosshair'), elHitmarker=$('hitmarker'), elReloadHint=$('reloadHint');
+      elCrosshair=$('crosshair'), elHitmarker=$('hitmarker'), elReloadHint=$('reloadHint'), elBikeHint=$('bikeHint');
 
 /* touch device: coarse pointer + touch support, not just "has a touchscreen"
    (some desktop trackpads/monitors report touch capability too) */
 const isTouch=matchMedia('(pointer:coarse)').matches && (('ontouchstart' in window)||navigator.maxTouchPoints>0);
 if(isTouch){
   document.body.classList.add('touch-mode');
-  elOvControls.innerHTML='LEFT STICK MOVE &nbsp;&nbsp; DRAG RIGHT SIDE LOOK<br>ON-SCREEN BUTTONS FIRE / ADS / JUMP / CROUCH / RELOAD';
+  elOvControls.innerHTML='LEFT STICK MOVE &nbsp;&nbsp; DRAG RIGHT SIDE LOOK<br>ON-SCREEN BUTTONS FIRE / ADS / JUMP / CROUCH / RELOAD / BIKE';
   elOvHint.textContent='TAP TO DEPLOY';
 }
 
@@ -1922,7 +2362,10 @@ function startWave(){
   wave++;
   toSpawn=3+wave*2;
   spawnTimer=0.5;
-  showBanner('WAVE '+wave, (toSpawn)+' HOSTILES INBOUND');
+  const sub=wave>=2
+    ? (toSpawn)+' HOSTILES INBOUND — SKELETON RIDERS REPORTED'
+    : (toSpawn)+' HOSTILES INBOUND';
+  showBanner('WAVE '+wave, sub);
   updateScoreHud();
 }
 function updateWaves(dt){
@@ -1960,6 +2403,7 @@ const keys={};
 addEventListener('keydown',e=>{
   keys[e.code]=true;
   if(e.code==='KeyR') tryReload();
+  if(e.code==='KeyF') toggleBike();
   if(e.code==='Space') e.preventDefault();
   if(e.code==='ControlLeft'||e.code==='KeyC') e.preventDefault();
 });
@@ -2083,6 +2527,9 @@ if(isTouch){
     keys['KeyC']=!keys['KeyC'];
     $('tcCrouch').classList.toggle('active',keys['KeyC']);
   },{passive:false});
+  $('tcMount').addEventListener('touchstart',e=>{
+    e.preventDefault(); e.stopPropagation(); toggleBike();
+  },{passive:false});
 }
 document.addEventListener('pointerlockchange',()=>{
   const locked=document.pointerLockElement===renderer.domElement;
@@ -2199,8 +2646,15 @@ function drawMinimap(){
     const d=e.group.position.distanceTo(yawObject.position);
     if(d>30 && e.recentFire<=0) continue;
     const x=(e.group.position.x+WORLD)*s, y=(e.group.position.z+WORLD)*s;
-    mmCtx.fillStyle = e.state==='patrol' ? 'rgba(255,150,60,0.95)' : 'rgba(255,60,45,0.95)';
-    mmCtx.beginPath(); mmCtx.arc(x,y,2.6,0,7); mmCtx.fill();
+    if(e.isBiker){
+      mmCtx.fillStyle='rgba(220,210,170,0.98)';
+      mmCtx.beginPath(); mmCtx.arc(x,y,3.4,0,7); mmCtx.fill();
+      mmCtx.fillStyle='rgba(40,30,20,0.95)';
+      mmCtx.beginPath(); mmCtx.arc(x,y,1.5,0,7); mmCtx.fill();
+    } else {
+      mmCtx.fillStyle = e.state==='patrol' ? 'rgba(255,150,60,0.95)' : 'rgba(255,60,45,0.95)';
+      mmCtx.beginPath(); mmCtx.arc(x,y,2.6,0,7); mmCtx.fill();
+    }
   }
   const px=(yawObject.position.x+WORLD)*s, py=(yawObject.position.z+WORLD)*s;
   mmCtx.save();
@@ -2229,8 +2683,7 @@ function animate(){
   const dt=Math.min(0.05,clock.getDelta());
   if(!paused){
     elapsed+=dt;
-    updatePlayer(dt);
-    updateWeapon(dt);
+    if(onBike){ updateBike(dt); } else { updatePlayer(dt); updateWeapon(dt); }
     _eyeTmp.copy(yawObject.position);
     for(const e of enemies) e.update(dt,_eyeTmp);
     separateEnemies();
@@ -2267,7 +2720,96 @@ function animate(){
   renderer.autoClear=true;
 }
 
+function toggleBike(){
+  if(paused||playerDead) return;
+  if(onBike){
+    onBike=false;
+    const dropX=bikeGroup.position.x - Math.cos(bikeYaw)*1.1;
+    const dropZ=bikeGroup.position.z + Math.sin(bikeYaw)*1.1;
+    yawObject.position.x=dropX; yawObject.position.z=dropZ;
+    bikeSpeed=0; recoilPitch=0; recoilYaw=0;
+    weapon.visible=true;
+    elBikeHint.textContent='';
+  } else if(nearBike){
+    onBike=true;
+    ads=false; firing=false;
+    weapon.visible=false;
+    bikeYaw=viewYaw;
+  }
+}
+
+function updateBike(dt){
+  const p=bikeGroup.position;
+  nearBike=p.distanceTo(yawObject.position)<2.4;
+
+  const throttle=(keys['KeyW']?1:0)-(keys['KeyS']?1:0);
+  const steer=(keys['KeyA']?1:0)-(keys['KeyD']?1:0);
+
+  const accel=throttle>0?11:(throttle<0?9:0);
+  const targetSpeed=throttle>0?BIKE_MAX_SPEED:(throttle<0?BIKE_REVERSE_SPEED:0);
+  if(throttle!==0) bikeSpeed+=(targetSpeed-bikeSpeed)*Math.min(1,dt*accel*0.35+dt*2);
+  else bikeSpeed-=Math.sign(bikeSpeed)*Math.min(Math.abs(bikeSpeed),18*dt);
+
+  const speedK=Math.min(1,Math.abs(bikeSpeed)/6);
+  const turnRate=steer*speedK*1.9*(bikeSpeed<0?-1:1);
+  bikeYaw+=turnRate*dt;
+  const leanTarget=-turnRate*0.22;
+  bikeLean+=(leanTarget-bikeLean)*Math.min(1,dt*8);
+
+  const preX=p.x, preZ=p.z;
+  p.x+=-Math.sin(bikeYaw)*bikeSpeed*dt;
+  p.z+=-Math.cos(bikeYaw)*bikeSpeed*dt;
+  const feet=p.y-0;
+  resolveCollision(p,0.62,feet);
+  const movedWanted=Math.hypot(-Math.sin(bikeYaw)*bikeSpeed*dt,-Math.cos(bikeYaw)*bikeSpeed*dt);
+  const movedActual=Math.hypot(p.x-preX,p.z-preZ);
+  if(movedWanted>0.001 && movedActual<movedWanted*0.5){
+    bikeSpeed*=0.5; shake=Math.max(shake,0.35);
+  }
+
+  const flatH=groundHeightAt(p.x,p.z,p.y);
+  const rampH=rampHeightAt(p.x,p.z);
+  const groundH=rampH!==null?Math.max(flatH,rampH):flatH;
+  if(bikeOnGround){
+    if(p.y<groundH-0.001||p.y>groundH+0.32){ /* left the surface (ramp lip) */ }
+    p.y=groundH;
+    if(rampH!==null && Math.abs(bikeSpeed)>7){
+      const dx=0.001;
+      const hAhead=rampHeightAt(p.x-Math.sin(bikeYaw)*dx,p.z-Math.cos(bikeYaw)*dx);
+      if(hAhead===null){
+        bikeVelY=Math.abs(bikeSpeed)*0.32;
+        bikeOnGround=false;
+      }
+    }
+  } else {
+    bikeVelY-=20*dt;
+    p.y+=bikeVelY*dt;
+    if(bikeVelY<=0 && p.y<=groundH){
+      p.y=groundH; bikeVelY=0; bikeOnGround=true;
+      shake=Math.max(shake,Math.min(0.6,Math.abs(bikeVelY)*0.05));
+    }
+  }
+  p.x=Math.max(-WORLD+1.2,Math.min(WORLD-1.2,p.x));
+  p.z=Math.max(-WORLD+1.2,Math.min(WORLD-1.2,p.z));
+
+  bikeGroup.rotation.y=bikeYaw;
+  bikeGroup.rotation.z=bikeLean;
+  const wheelSpin=bikeSpeed*dt/WHEEL_R;
+  bikeRearWheel.rotation.x+=wheelSpin; bikeFrontWheel.rotation.x+=wheelSpin;
+
+  yawObject.position.set(p.x,p.y+1.55,p.z);
+  yawObject.rotation.y=viewYaw;
+  pitchObject.rotation.x=Math.max(-1.45,Math.min(1.45,viewPitch));
+  camera.position.set(0,0,0);
+
+  elBikeHint.textContent=isTouch
+    ? `${Math.round(Math.abs(bikeSpeed)*3.6)} KM/H — TAP BIKE TO DISMOUNT`
+    : `${Math.round(Math.abs(bikeSpeed)*3.6)} KM/H — [F] DISMOUNT`;
+}
+
 function updatePlayer(dt){
+  nearBike=bikeGroup.position.distanceTo(yawObject.position)<2.4;
+  if(!onBike) elBikeHint.textContent=nearBike?(isTouch?'TAP BIKE TO MOUNT':'[F] MOUNT BIKE'):'';
   const f=(keys['KeyW']?1:0)-(keys['KeyS']?1:0);
   const s=(keys['KeyD']?1:0)-(keys['KeyA']?1:0);
   crouching=!!(keys['ControlLeft']||keys['KeyC']);
